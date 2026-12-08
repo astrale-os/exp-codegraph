@@ -19,14 +19,20 @@ interface ResolvedEvidence {
   readonly diagnostics: readonly Diagnostic[]
 }
 
-interface ParsedTestFile {
+/**
+ * Test files parsed for one observation and shared by its modules. A key names both the real path
+ * and the catalog source, so a shared result equals the parse the module would make itself.
+ */
+export type TestEvidenceFileCache = Map<string, Promise<ParsedTestFile>>
+
+export interface ParsedTestFile {
   readonly source: string
   readonly text: string
   readonly revision: string
   readonly tests: readonly ParsedTest[]
 }
 
-interface ParsedTest {
+export interface ParsedTest {
   readonly id?: string
   readonly title: string
   readonly status: TestEvidenceStatus
@@ -46,6 +52,7 @@ export async function resolveTestEvidence(
   moduleRoot: string,
   laws: readonly LawResource[],
   states: readonly StateResource[],
+  files?: TestEvidenceFileCache,
 ): Promise<ResolvedEvidence> {
   const diagnostics: Diagnostic[] = []
   const rootReal = await realpath(root)
@@ -58,7 +65,7 @@ export async function resolveTestEvidence(
     const evidence: TestEvidence[] = []
     for (const reference of references ?? []) {
       try {
-        evidence.push(await resolveReference(reference, root, rootReal, moduleRoot, cache))
+        evidence.push(await resolveReference(reference, root, rootReal, moduleRoot, cache, files))
       } catch (error) {
         const failure = asEvidenceFailure(error)
         diagnostics.push({
@@ -122,6 +129,7 @@ async function resolveReference(
   rootReal: string,
   moduleRoot: string,
   cache: Map<string, Promise<ParsedTestFile>>,
+  files: TestEvidenceFileCache | undefined,
 ): Promise<TestEvidence> {
   const path = reference.file
   const id = reference.id
@@ -168,7 +176,9 @@ async function resolveReference(
 
   let parsed = cache.get(actual)
   if (!parsed) {
-    parsed = parseTestFile(actual, source)
+    const key = `${actual}\0${source}`
+    parsed = files?.get(key) ?? parseTestFile(actual, source)
+    files?.set(key, parsed)
     cache.set(actual, parsed)
   }
   const file = await parsed
