@@ -79,6 +79,8 @@ const analyses = createTaskLimiter(2)
 // Retain one complete catalog wave; smaller caches deterministically evict before reuse.
 const MAX_ANALYSES = 256
 const SHARED_PROGRAM_ROOT_CAPACITY = 512
+// An isolated worker has a 504 MiB old space. Kernel-sized groups of 256 roots exhausted it.
+const ISOLATED_PROGRAM_ROOT_CAPACITY = 128
 const operationAnalyses = operationSnapshotNamespace<Promise<CachedModuleTypeScriptAnalysis>>(
   'module-typescript-analyses',
 )
@@ -140,16 +142,25 @@ export async function projectModuleTypeScriptCompilerUniverse(
   return requests.map((request) => projected.get(request.key)!.analysis)
 }
 
-/** Prime one coherent catalog wave with shared TypeScript Programs where semantics permit it. */
+/**
+ * Prime one coherent catalog wave with shared TypeScript Programs where semantics permit it.
+ * In-process analysis starts only after `inProcessAfter` settles; isolated workers start at once.
+ */
 export async function prepareModuleTypeScriptAnalyses(
   catalogRoot: string,
   inventories: readonly ModuleFileInventory[],
   onProjectionPhase?: ModuleTypeScriptCompilerUniverse['onProjectionPhase'],
   onScheduled?: () => void,
+  inProcessAfter?: Promise<unknown>,
 ): Promise<void> {
+  const inProcessReady = inProcessAfter?.then(
+    () => undefined,
+    () => undefined,
+  )
   const snapshot = operationSnapshot(operationAnalyses)
   if (!snapshot) {
     onScheduled?.()
+    await inProcessReady
     await Promise.all(
       inventories.map((inventory) => analyzeModuleTypeScript(catalogRoot, inventory)),
     )
@@ -185,7 +196,9 @@ export async function prepareModuleTypeScriptAnalyses(
     isolated
       ? analyzeModuleTypeScriptGroupsIsolated(
           catalogRoot,
-          sharedProgramGroups(misses).map((group) => group.map((request) => request.inventory)),
+          sharedProgramGroups(misses, ISOLATED_PROGRAM_ROOT_CAPACITY).map((group) =>
+            group.map((request) => request.inventory),
+          ),
         ).then((result) => {
           onProjectionPhase?.({
             phase: 'program',
@@ -202,7 +215,9 @@ export async function prepareModuleTypeScriptAnalyses(
             ]),
           )
         })
-      : analyzeModuleTypeScriptBatchFresh(catalogRoot, misses, onProjectionPhase)
+      : (inProcessReady ?? Promise.resolve()).then(() =>
+          analyzeModuleTypeScriptBatchFresh(catalogRoot, misses, onProjectionPhase),
+        )
   ).catch(async (error: unknown) => {
       if (isolated) throw error
       // Preparation is an optimization. Unexpected shared-path failures retain exact independent
@@ -356,12 +371,15 @@ async function analyzeModuleTypeScriptBatchFresh(
   return values
 }
 
-function sharedProgramGroups(requests: readonly AnalysisRequest[]): readonly AnalysisRequest[][] {
+function sharedProgramGroups(
+  requests: readonly AnalysisRequest[],
+  capacity = SHARED_PROGRAM_ROOT_CAPACITY,
+): readonly AnalysisRequest[][] {
   const groups: AnalysisRequest[][] = []
   let group: AnalysisRequest[] = []
   let roots = 0
   for (const request of requests) {
-    if (group.length && roots + request.sources.length > SHARED_PROGRAM_ROOT_CAPACITY) {
+    if (group.length && roots + request.sources.length > capacity) {
       groups.push(group)
       group = []
       roots = 0
