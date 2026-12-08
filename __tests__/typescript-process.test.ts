@@ -126,10 +126,11 @@ describe('TypeScript isolation worker concurrency', () => {
     const { moduleTypeScriptWorkerConcurrency } =
       await import('../dist/specification/module/typescript-process.optimization.js')
     const gibibyte = 1_024 ** 3
-    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte)).toBe(4)
-    expect(moduleTypeScriptWorkerConcurrency(3, 16, 64 * gibibyte)).toBe(3)
-    expect(moduleTypeScriptWorkerConcurrency(11, 2, 64 * gibibyte)).toBe(2)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte)).toBe(2)
+    expect(moduleTypeScriptWorkerConcurrency(1, 16, 64 * gibibyte)).toBe(1)
+    expect(moduleTypeScriptWorkerConcurrency(11, 1, 64 * gibibyte)).toBe(1)
     expect(moduleTypeScriptWorkerConcurrency(11, 16, 6 * gibibyte)).toBe(2)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 3 * gibibyte)).toBe(1)
     expect(moduleTypeScriptWorkerConcurrency(11, 16, 1 * gibibyte)).toBe(1)
     expect(moduleTypeScriptWorkerConcurrency(0, 16, 64 * gibibyte)).toBe(1)
   })
