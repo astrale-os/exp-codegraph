@@ -19,6 +19,7 @@ import {
   WORKSPACE_CHECKPOINT_JSON_ENCODING,
   type FileWorkspaceCheckpointStore,
 } from '../../workspace/checkpoint/index.ts'
+import { createTaskLimiter, type TaskLimiter } from '../../compiler/limit.ts'
 import { seedOperationSourceText } from '../../source/operation-snapshot.ts'
 import { TYPE_SPEC_APPLICATION_LIMITS } from '../limits.ts'
 import { inventoryGitHead } from './git-inventory.optimization.ts'
@@ -37,6 +38,8 @@ const INVENTORY = 'repository/inventory.json.br'
 const ENTRIES = 'repository/entries.json.br'
 const MAXIMUM_DECODED_ARTIFACT_BYTES =
   TYPE_SPEC_APPLICATION_LIMITS.maximumDecodedCheckpointArtifactBytes
+// Concurrent metadata and content reads; well below common descriptor limits.
+const FILE_SYSTEM_CONCURRENCY = 64
 
 export interface CheckpointedRepositoryInventoryOptions {
   readonly root: string
@@ -371,29 +374,24 @@ async function hydrateEntries(
   signal?: AbortSignal,
 ): Promise<readonly CachedRepositoryEntry[]> {
   const before = new Map(previous.map((entry) => [entry.path, entry] as const))
-  const entries: CachedRepositoryEntry[] = []
-  for (const current of metadata) {
+  return mapOrdered(metadata, async (current): Promise<CachedRepositoryEntry> => {
     signal?.throwIfAborted()
     const retained = before.get(current.path)
-    if (retained && sameMetadata(retained.metadata, current)) {
-      entries.push(retained)
-      continue
-    }
+    if (retained && sameMetadata(retained.metadata, current)) return retained
     const file = join(root, ...current.path.split('/'))
     const bytes = await readFile(file, { signal })
     const verified = await fileMetadata(current.path, file)
     if (!sameMetadata(current, verified) || bytes.byteLength !== Number(verified.bytes)) {
       throw new Error(`Repository file changed while it was being inventoried: ${current.path}`)
     }
-    entries.push({
+    return {
       path: current.path,
       bytes: bytes.byteLength,
       digest: createHash('sha256').update(bytes).digest('hex'),
       content: isUtf8(bytes) ? 'text' : 'binary',
       metadata: current,
-    })
-  }
-  return entries
+    }
+  })
 }
 
 function scanner(entries: readonly CachedRepositoryEntry[]): RepositoryScanner {
@@ -413,26 +411,81 @@ async function scanMetadata(
   directories: string[],
   signal?: AbortSignal,
 ): Promise<readonly RepositoryFileMetadata[]> {
+  const tree = await scanDirectory(root, relative, exclude, createTaskLimiter(FILE_SYSTEM_CONCURRENCY), signal)
+  directories.push(...tree.directories)
+  return mapOrdered(tree.files, (path) => {
+    signal?.throwIfAborted()
+    return fileMetadata(path, join(root, ...path.split('/')))
+  })
+}
+
+/** List one directory tree in depth-first name order, reading sibling directories concurrently. */
+async function scanDirectory(
+  root: string,
+  relative: string,
+  exclude: readonly string[],
+  limiter: TaskLimiter,
+  signal?: AbortSignal,
+): Promise<{ readonly directories: readonly string[]; readonly files: readonly string[] }> {
   signal?.throwIfAborted()
-  const directory = await opendir(relative ? join(root, relative) : root)
-  const entries = []
-  for await (const entry of directory) entries.push(entry)
+  // A slot covers only this directory's read, so nested directories cannot exhaust the limiter.
+  const entries = await limiter.run(async () => {
+    const directory = await opendir(relative ? join(root, relative) : root)
+    const values = []
+    for await (const entry of directory) values.push(entry)
+    return values
+  })
   entries.sort((left, right) => left.name.localeCompare(right.name))
-  const files: RepositoryFileMetadata[] = []
-  for (const entry of entries) {
+  const children = entries.map((entry) => {
     signal?.throwIfAborted()
     const path = relative ? `${relative}/${entry.name}` : entry.name
-    if (path === '.git' || path.startsWith('.git/')) continue
+    if (path === '.git' || path.startsWith('.git/')) return undefined
     if (entry.isDirectory()) {
-      if (repositoryDirectoryExcluded(path, exclude)) continue
-      directories.push(path)
-      files.push(...(await scanMetadata(root, path, exclude, directories, signal)))
+      if (repositoryDirectoryExcluded(path, exclude)) return undefined
+      return { path, tree: scanDirectory(root, path, exclude, limiter, signal) }
+    }
+    return entry.isFile() ? { path } : undefined
+  })
+  // Settle every child before failing so no listing outlives this scan.
+  const trees = await Promise.allSettled(children.map((child) => child?.tree))
+  const directories: string[] = []
+  const files: string[] = []
+  for (const [index, child] of children.entries()) {
+    if (!child) continue
+    if (!child.tree) {
+      files.push(child.path)
       continue
     }
-    if (!entry.isFile()) continue
-    files.push(await fileMetadata(path, join(root, ...path.split('/'))))
+    const tree = trees[index]!
+    if (tree.status === 'rejected') throw tree.reason
+    directories.push(child.path, ...tree.value!.directories)
+    files.push(...tree.value!.files)
   }
-  return files
+  return { directories, files }
+}
+
+/** Map with bounded concurrency, returning results in input order. Any failure rejects. */
+async function mapOrdered<Input, Output>(
+  inputs: readonly Input[],
+  operation: (input: Input) => Promise<Output>,
+): Promise<Output[]> {
+  const output = new Array<Output>(inputs.length)
+  let next = 0
+  let failed = false
+  await Promise.all(
+    Array.from({ length: Math.min(FILE_SYSTEM_CONCURRENCY, inputs.length) }, async () => {
+      while (!failed && next < inputs.length) {
+        const index = next++
+        try {
+          output[index] = await operation(inputs[index]!)
+        } catch (error) {
+          failed = true
+          throw error
+        }
+      }
+    }),
+  )
+  return output
 }
 
 async function fileMetadata(path: string, file: string): Promise<RepositoryFileMetadata> {
