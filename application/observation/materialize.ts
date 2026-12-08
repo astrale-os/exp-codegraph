@@ -33,7 +33,10 @@ import type {
 import type { LawResource, StateResource } from '../../specification/resource/index.ts'
 import { resolveCodeAnchors } from '../../specification/module/code-anchor.ts'
 import { compileLayout, observeLayout } from '../../specification/module/layout.ts'
-import { resolveTestEvidence } from '../../specification/module/test-evidence.ts'
+import {
+  resolveTestEvidence,
+  type TestEvidenceFileCache,
+} from '../../specification/module/test-evidence.ts'
 import {
   APPLICATION_LAYOUT_FACT_NAMESPACE,
   APPLICATION_CONTEXT_FACT_NAMESPACE,
@@ -171,6 +174,7 @@ export async function materializeApplicationObservations(
   const bindingBySpecification = new Map(
     (bindings?.facts ?? []).map((fact) => [fact.specification, fact]),
   )
+  const testFiles: TestEvidenceFileCache = new Map()
   const ownerWork = await mapApplicationObservationOwners(
     options.specifications,
     async (specification) => {
@@ -186,7 +190,7 @@ export async function materializeApplicationObservations(
       }
       const [layout, tests] = await Promise.all([
         observeSpecificationLayout(options.root, specification),
-        observeSpecificationTests(options.root, specification),
+        observeSpecificationTests(options.root, specification, testFiles),
       ])
       const binding = bindingBySpecification.get(specification.id)
       return {
@@ -456,12 +460,13 @@ async function observeSpecificationLayout(
 async function observeSpecificationTests(
   root: string,
   specification: SpecificationSnapshot,
+  testFiles: TestEvidenceFileCache,
 ): Promise<ApplicationTestEvidenceFact> {
   const laws = specification.laws.map(withEmptyEvidence) as LawResource[]
   const states = specification.states.map(withEmptyStateEvidence) as StateResource[]
   const moduleRoot = resolve(root, specification.root)
   const [resolved, anchorDiagnostics] = await Promise.all([
-    resolveTestEvidence(root, moduleRoot, laws, states),
+    resolveTestEvidence(root, moduleRoot, laws, states, testFiles),
     resolveCodeAnchors(root, moduleRoot, specification.laws),
   ])
   return {

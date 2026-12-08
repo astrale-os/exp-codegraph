@@ -1,5 +1,6 @@
 import type { ModuleFileInventory } from './inventory.ts'
 
+import { withOperationSnapshot } from '../../source/operation-snapshot.ts'
 import { analyzeModuleTypeScriptIsolationGroup } from './typescript.ts'
 
 const chunks: Buffer[] = []
@@ -10,7 +11,13 @@ const request = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
 }
 const results = []
 for (const inventories of request.groups) {
-  results.push(await analyzeModuleTypeScriptIsolationGroup(request.root, inventories))
+  // Each group is one coherent operation, as in-process analysis is: canonical paths, resolutions
+  // and source revisions are read once per group instead of once per reference.
+  results.push(
+    await withOperationSnapshot(() =>
+      analyzeModuleTypeScriptIsolationGroup(request.root, inventories),
+    ),
+  )
 }
 const result = {
   entries: results.flatMap((value) => value.entries),

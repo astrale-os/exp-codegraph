@@ -128,6 +128,42 @@ describe('Node repository inventory checkpoint', () => {
     await current.remove()
   })
 
+  it('scans a tree wider than its concurrency bound into one canonical order', async () => {
+    const files: Record<string, string> = { 'excluded/hidden.ts': 'hidden\n' }
+    for (const outer of ['b', 'a', 'c', 'e', 'd']) {
+      for (const inner of ['y', 'x', 'z', 'w']) {
+        for (const name of ['5', '3', '1', '4', '2']) {
+          files[`${outer}/${inner}/${name}.ts`] = `${outer}${inner}${name}\n`
+        }
+      }
+    }
+    const current = await fixture(files)
+    await mkdir(`${current.root}/c/empty`)
+    const request = {
+      root: current.root,
+      repository: deriveAnalysisId('repository', 'test', { root: 'wide-fixture' }) as RepositoryId,
+      scope: { exclude: ['cache-*/**', 'excluded/**'] },
+    }
+    const inventories = await Promise.all(
+      ['cache-1', 'cache-2', 'cache-3'].map(async (cache) => {
+        const store = createFileWorkspaceCheckpointStore({ directory: `${current.root}/${cache}` })
+        const inventory = createCheckpointedRepositoryInventory({
+          root: current.root,
+          store,
+          producerFingerprint: 'test/inventory/wide',
+        })
+        const result = await inventory(request)
+        await store.dispose()
+        return result
+      }),
+    )
+
+    expect(inventories[0]!.files).toEqual((await inventoryRepository(request)).files)
+    expect(inventories[0]!.files).toHaveLength(100)
+    for (const inventory of inventories.slice(1)) expect(inventory).toEqual(inventories[0])
+    await current.remove()
+  })
+
   // @evidence APPLICATION-INVENTORY-DIRECTORY-TOPOLOGY
   it('changes manifest identity when an admitted empty directory appears or disappears', async () => {
     const current = await fixture({ 'src/value.ts': 'one\n' })
