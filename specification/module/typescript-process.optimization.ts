@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { availableParallelism, totalmem } from 'node:os'
 import { extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -14,6 +15,11 @@ const MAXIMUM_OLD_SPACE_MIB = 504
 const MAXIMUM_OUTPUT_BYTES = 64 * 1_024 * 1_024
 const MAXIMUM_STDERR_BYTES = 1 * 1_024 * 1_024
 const TIMEOUT_MS = 60_000
+// Resident memory exceeds old space by the young generation, code space and compiler buffers.
+const WORKER_RESIDENT_ALLOWANCE_BYTES = 768 * 1_024 * 1_024
+// More lanes mostly add kernel time: on kernel's 11 groups, four lanes saved about 2 s over two on an
+// idle machine, but under load they were no faster and tripled the workers' system time.
+const MAXIMUM_CONCURRENT_WORKERS = 2
 
 export interface ModuleTypeScriptIsolationResult {
   readonly entries: readonly ModuleTypeScriptIsolationEntry[]
@@ -22,22 +28,55 @@ export interface ModuleTypeScriptIsolationResult {
   readonly workerResidentUpperBoundBytes: number
 }
 
-/** Execute exact preplanned whole-corpus groups serially behind bounded compiler heaps. */
+/**
+ * Execute exact preplanned whole-corpus groups behind bounded compiler heaps. Each group still
+ * owns one worker and one Program, so its entries do not depend on which groups run beside it.
+ */
 export async function analyzeModuleTypeScriptGroupsIsolated(
   root: string,
   groups: readonly (readonly ModuleFileInventory[])[],
+  concurrency = moduleTypeScriptWorkerConcurrency(groups.length),
 ): Promise<ModuleTypeScriptIsolationResult> {
   const results: Awaited<ReturnType<typeof runWorker>>[] = []
-  for (const group of groups) results.push(await runWorker(root, [group]))
+  const failures = new Map<number, unknown>()
+  let next = 0
+  const lanes = Math.max(1, Math.min(concurrency, groups.length))
+  await Promise.all(
+    Array.from({ length: lanes }, async () => {
+      // Groups start in order and stop after any failure, so every group before a failed one has
+      // started. Reporting the lowest failed group is then exactly the serial failure.
+      while (next < groups.length && failures.size === 0) {
+        const index = next++
+        try {
+          results[index] = await runWorker(root, [groups[index]!])
+        } catch (error) {
+          failures.set(index, error)
+        }
+      }
+    }),
+  )
+  if (failures.size) throw failures.get(Math.min(...failures.keys()))
+  const peaks = results.map((result) => result.peakResidentBytes)
   return {
     entries: results.flatMap((result) => result.entries),
     programs: results.reduce((total, result) => total + result.programs, 0),
-    workerPeakResidentBytes: Math.max(0, ...results.map((result) => result.peakResidentBytes)),
-    workerResidentUpperBoundBytes: Math.max(
-      0,
-      ...results.map((result) => result.peakResidentBytes),
-    ),
+    workerPeakResidentBytes: Math.max(0, ...peaks),
+    // At most `lanes` workers are resident together.
+    workerResidentUpperBoundBytes: peaks
+      .sort((left, right) => right - left)
+      .slice(0, lanes)
+      .reduce((total, value) => total + value, 0),
   }
+}
+
+/** Bound parallel compiler workers by groups, processors and a quarter of physical memory. */
+export function moduleTypeScriptWorkerConcurrency(
+  groups: number,
+  processors = availableParallelism(),
+  memoryBytes = totalmem(),
+): number {
+  const resident = Math.floor(memoryBytes / 4 / WORKER_RESIDENT_ALLOWANCE_BYTES)
+  return Math.max(1, Math.min(groups, processors, resident, MAXIMUM_CONCURRENT_WORKERS))
 }
 
 function runWorker(
