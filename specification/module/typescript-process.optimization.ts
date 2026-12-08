@@ -17,9 +17,7 @@ const MAXIMUM_STDERR_BYTES = 1 * 1_024 * 1_024
 const TIMEOUT_MS = 60_000
 // Resident memory exceeds old space by the young generation, code space and compiler buffers.
 const WORKER_RESIDENT_ALLOWANCE_BYTES = 768 * 1_024 * 1_024
-// More lanes mostly add kernel time: on kernel's 11 groups, four lanes saved about 2 s over two on an
-// idle machine, but under load they were no faster and tripled the workers' system time.
-const MAXIMUM_CONCURRENT_WORKERS = 2
+const MAXIMUM_CONCURRENT_WORKERS = 4
 
 export interface ModuleTypeScriptIsolationResult {
   readonly entries: readonly ModuleTypeScriptIsolationEntry[]
