@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -338,6 +339,16 @@ async function analyzeModuleTypeScriptFresh(
 }
 
 async function analyzeModuleTypeScriptBatchFresh(
+  catalogRoot: string,
+  requests: readonly AnalysisRequest[],
+  onProjectionPhase?: ModuleTypeScriptCompilerUniverse['onProjectionPhase'],
+): Promise<ReadonlyMap<string, CachedModuleTypeScriptAnalysis>> {
+  return withSharedModuleTypeScriptSources(() =>
+    analyzeModuleTypeScriptWave(catalogRoot, requests, onProjectionPhase),
+  )
+}
+
+async function analyzeModuleTypeScriptWave(
   catalogRoot: string,
   requests: readonly AnalysisRequest[],
   onProjectionPhase?: ModuleTypeScriptCompilerUniverse['onProjectionPhase'],
@@ -894,6 +905,7 @@ function compilerHost(
   const host = ts.createCompilerHost(options)
   const readFile = host.readFile.bind(host)
   host.readFile = (file) => operationSourceText(file)?.text ?? readFile(file)
+  shareSourceFiles(host, options)
   const authoring = ts.resolveModuleName(
     AUTHORING_SPECIFIER,
     fileURLToPath(import.meta.url),
@@ -942,6 +954,54 @@ function compilerHost(
       ),
     }))
   return host
+}
+
+/**
+ * Parsed and bound sources shared by the Programs of one analysis scope, as TypeScript's own language
+ * service shares them across Programs. A source is reused only for identical compiler options,
+ * source-file settings and text. The binder skips a file that is already bound and the checker
+ * clones a merged symbol before changing it, so each Program reports what it would alone.
+ */
+const sharedSourceFiles = new AsyncLocalStorage<
+  Map<string, { readonly text: string; readonly file: ts.SourceFile }>
+>()
+
+/**
+ * Share parsed sources among the Programs created inside `analysis`, and release them when it ends.
+ * A nested scope joins the enclosing one.
+ */
+export function withSharedModuleTypeScriptSources<T>(analysis: () => Promise<T>): Promise<T> {
+  if (sharedSourceFiles.getStore()) return analysis()
+  return sharedSourceFiles.run(new Map(), analysis)
+}
+
+function shareSourceFiles(host: ts.CompilerHost, options: ts.CompilerOptions): void {
+  const values = sharedSourceFiles.getStore()
+  if (!values) return
+  // Options decide binding (strictness) and module detection, so they are part of the identity.
+  const identity = JSON.stringify(options)
+  const getSourceFile = host.getSourceFile.bind(host)
+  host.getSourceFile = (fileName, settings, onError, shouldCreateNewSourceFile) => {
+    if (shouldCreateNewSourceFile) {
+      return getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    }
+    let text: string | undefined
+    try {
+      text = host.readFile(fileName)
+    } catch {
+      return getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    }
+    if (text === undefined) return getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    const key =
+      typeof settings === 'object'
+        ? `${identity}\0${fileName}\0${settings.languageVersion}\0${settings.impliedNodeFormat}\0${settings.jsDocParsingMode}`
+        : `${identity}\0${fileName}\0${settings}`
+    const cached = values.get(key)
+    if (cached?.text === text) return cached.file
+    const file = getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    if (file) values.set(key, { text: file.text, file })
+    return file
+  }
 }
 
 function compilerDiagnostic(
