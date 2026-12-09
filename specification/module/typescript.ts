@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -79,6 +80,8 @@ const analyses = createTaskLimiter(2)
 // Retain one complete catalog wave; smaller caches deterministically evict before reuse.
 const MAX_ANALYSES = 256
 const SHARED_PROGRAM_ROOT_CAPACITY = 512
+// An isolated worker has a 504 MiB old space. Kernel-sized groups of 256 roots exhausted it.
+const ISOLATED_PROGRAM_ROOT_CAPACITY = 128
 const operationAnalyses = operationSnapshotNamespace<Promise<CachedModuleTypeScriptAnalysis>>(
   'module-typescript-analyses',
 )
@@ -140,16 +143,25 @@ export async function projectModuleTypeScriptCompilerUniverse(
   return requests.map((request) => projected.get(request.key)!.analysis)
 }
 
-/** Prime one coherent catalog wave with shared TypeScript Programs where semantics permit it. */
+/**
+ * Prime one coherent catalog wave with shared TypeScript Programs where semantics permit it.
+ * In-process analysis starts only after `inProcessAfter` settles; isolated workers start at once.
+ */
 export async function prepareModuleTypeScriptAnalyses(
   catalogRoot: string,
   inventories: readonly ModuleFileInventory[],
   onProjectionPhase?: ModuleTypeScriptCompilerUniverse['onProjectionPhase'],
   onScheduled?: () => void,
+  inProcessAfter?: Promise<unknown>,
 ): Promise<void> {
+  const inProcessReady = inProcessAfter?.then(
+    () => undefined,
+    () => undefined,
+  )
   const snapshot = operationSnapshot(operationAnalyses)
   if (!snapshot) {
     onScheduled?.()
+    await inProcessReady
     await Promise.all(
       inventories.map((inventory) => analyzeModuleTypeScript(catalogRoot, inventory)),
     )
@@ -185,7 +197,9 @@ export async function prepareModuleTypeScriptAnalyses(
     isolated
       ? analyzeModuleTypeScriptGroupsIsolated(
           catalogRoot,
-          sharedProgramGroups(misses).map((group) => group.map((request) => request.inventory)),
+          sharedProgramGroups(misses, ISOLATED_PROGRAM_ROOT_CAPACITY).map((group) =>
+            group.map((request) => request.inventory),
+          ),
         ).then((result) => {
           onProjectionPhase?.({
             phase: 'program',
@@ -202,7 +216,9 @@ export async function prepareModuleTypeScriptAnalyses(
             ]),
           )
         })
-      : analyzeModuleTypeScriptBatchFresh(catalogRoot, misses, onProjectionPhase)
+      : (inProcessReady ?? Promise.resolve()).then(() =>
+          analyzeModuleTypeScriptBatchFresh(catalogRoot, misses, onProjectionPhase),
+        )
   ).catch(async (error: unknown) => {
       if (isolated) throw error
       // Preparation is an optimization. Unexpected shared-path failures retain exact independent
@@ -327,6 +343,16 @@ async function analyzeModuleTypeScriptBatchFresh(
   requests: readonly AnalysisRequest[],
   onProjectionPhase?: ModuleTypeScriptCompilerUniverse['onProjectionPhase'],
 ): Promise<ReadonlyMap<string, CachedModuleTypeScriptAnalysis>> {
+  return withSharedModuleTypeScriptSources(() =>
+    analyzeModuleTypeScriptWave(catalogRoot, requests, onProjectionPhase),
+  )
+}
+
+async function analyzeModuleTypeScriptWave(
+  catalogRoot: string,
+  requests: readonly AnalysisRequest[],
+  onProjectionPhase?: ModuleTypeScriptCompilerUniverse['onProjectionPhase'],
+): Promise<ReadonlyMap<string, CachedModuleTypeScriptAnalysis>> {
   const values = new Map<string, CachedModuleTypeScriptAnalysis>()
   for (const group of sharedProgramGroups(requests)) {
     try {
@@ -356,12 +382,15 @@ async function analyzeModuleTypeScriptBatchFresh(
   return values
 }
 
-function sharedProgramGroups(requests: readonly AnalysisRequest[]): readonly AnalysisRequest[][] {
+function sharedProgramGroups(
+  requests: readonly AnalysisRequest[],
+  capacity = SHARED_PROGRAM_ROOT_CAPACITY,
+): readonly AnalysisRequest[][] {
   const groups: AnalysisRequest[][] = []
   let group: AnalysisRequest[] = []
   let roots = 0
   for (const request of requests) {
-    if (group.length && roots + request.sources.length > SHARED_PROGRAM_ROOT_CAPACITY) {
+    if (group.length && roots + request.sources.length > capacity) {
       groups.push(group)
       group = []
       roots = 0
@@ -876,6 +905,7 @@ function compilerHost(
   const host = ts.createCompilerHost(options)
   const readFile = host.readFile.bind(host)
   host.readFile = (file) => operationSourceText(file)?.text ?? readFile(file)
+  shareSourceFiles(host, options)
   const authoring = ts.resolveModuleName(
     AUTHORING_SPECIFIER,
     fileURLToPath(import.meta.url),
@@ -924,6 +954,54 @@ function compilerHost(
       ),
     }))
   return host
+}
+
+/**
+ * Parsed and bound sources shared by the Programs of one analysis scope, as TypeScript's own language
+ * service shares them across Programs. A source is reused only for identical compiler options,
+ * source-file settings and text. The binder skips a file that is already bound and the checker
+ * clones a merged symbol before changing it, so each Program reports what it would alone.
+ */
+const sharedSourceFiles = new AsyncLocalStorage<
+  Map<string, { readonly text: string; readonly file: ts.SourceFile }>
+>()
+
+/**
+ * Share parsed sources among the Programs created inside `analysis`, and release them when it ends.
+ * A nested scope joins the enclosing one.
+ */
+export function withSharedModuleTypeScriptSources<T>(analysis: () => Promise<T>): Promise<T> {
+  if (sharedSourceFiles.getStore()) return analysis()
+  return sharedSourceFiles.run(new Map(), analysis)
+}
+
+function shareSourceFiles(host: ts.CompilerHost, options: ts.CompilerOptions): void {
+  const values = sharedSourceFiles.getStore()
+  if (!values) return
+  // Options decide binding (strictness) and module detection, so they are part of the identity.
+  const identity = JSON.stringify(options)
+  const getSourceFile = host.getSourceFile.bind(host)
+  host.getSourceFile = (fileName, settings, onError, shouldCreateNewSourceFile) => {
+    if (shouldCreateNewSourceFile) {
+      return getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    }
+    let text: string | undefined
+    try {
+      text = host.readFile(fileName)
+    } catch {
+      return getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    }
+    if (text === undefined) return getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    const key =
+      typeof settings === 'object'
+        ? `${identity}\0${fileName}\0${settings.languageVersion}\0${settings.impliedNodeFormat}\0${settings.jsDocParsingMode}`
+        : `${identity}\0${fileName}\0${settings}`
+    const cached = values.get(key)
+    if (cached?.text === text) return cached.file
+    const file = getSourceFile(fileName, settings, onError, shouldCreateNewSourceFile)
+    if (file) values.set(key, { text: file.text, file })
+    return file
+  }
 }
 
 function compilerDiagnostic(

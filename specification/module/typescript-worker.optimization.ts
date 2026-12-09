@@ -1,20 +1,27 @@
+import { createInterface } from 'node:readline'
+
 import type { ModuleFileInventory } from './inventory.ts'
 
-import { analyzeModuleTypeScriptIsolationGroup } from './typescript.ts'
+import { withOperationSnapshot } from '../../source/operation-snapshot.ts'
+import {
+  analyzeModuleTypeScriptIsolationGroup,
+  withSharedModuleTypeScriptSources,
+} from './typescript.ts'
 
-const chunks: Buffer[] = []
-for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk))
-const request = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-  readonly root: string
-  readonly groups: readonly (readonly ModuleFileInventory[])[]
-}
-const results = []
-for (const inventories of request.groups) {
-  results.push(await analyzeModuleTypeScriptIsolationGroup(request.root, inventories))
-}
-const result = {
-  entries: results.flatMap((value) => value.entries),
-  programs: results.reduce((total, value) => total + value.programs, 0),
-}
-process.stdout.write(JSON.stringify(result))
-process.stderr.write(JSON.stringify({ peakResidentBytes: process.resourceUsage().maxRSS * 1_024 }))
+// One lane is one coherent operation, as in-process analysis is: canonical paths and parsed sources
+// are read once per lane. Each input line is one group; each output line is its result.
+await withOperationSnapshot(() =>
+  withSharedModuleTypeScriptSources(async () => {
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      if (!line) continue
+      const request = JSON.parse(line) as {
+        readonly root: string
+        readonly group: readonly ModuleFileInventory[]
+      }
+      const result = await analyzeModuleTypeScriptIsolationGroup(request.root, request.group)
+      process.stdout.write(
+        `${JSON.stringify({ ...result, peakResidentBytes: process.resourceUsage().maxRSS * 1_024 })}\n`,
+      )
+    }
+  }),
+)

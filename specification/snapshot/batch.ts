@@ -98,6 +98,8 @@ export function compileSpecificationSnapshots(
       maximum,
       (directory) => compileSpecificationSnapshot(root, directory),
     )
+    // A TypeScript failure is reported first; this keeps the snapshots it fails from going unhandled.
+    snapshotsPending.catch(() => undefined)
     await typeScript.completed
     const typeScriptTailAfterSnapshotSchedulingMs = performance.now() - snapshotsStarted
     report(options.onPhase, {
@@ -138,8 +140,8 @@ async function prepareSpecificationCompilation(
       ...inventory.ports,
     ]),
   ).filter((file) => !restored.has(file.source))
-  let started = performance.now()
-  await Promise.all(
+  const started = performance.now()
+  const declarationsCompiled = Promise.all(
     declarations.map((file) =>
       specificationApiCompiler.compile({
         mainFile: file.absolute,
@@ -149,19 +151,8 @@ async function prepareSpecificationCompilation(
       }),
     ),
   )
-  const isolation = apiCompilerIsolationWork()
-  report(onPhase, {
-    phase: 'declarations',
-    durationMs: performance.now() - started,
-    items: declarations.length,
-    programs: isolation.programs,
-    sessions: isolation.sessions,
-    retries: isolation.retries,
-    fallbacks: isolation.plannerFallbacks,
-    workerPeakResidentBytes: isolation.workerPeakResidentBytes,
-    workerResidentUpperBoundBytes: isolation.workerResidentUpperBoundBytes,
-    parentPeakResidentBytes: process.resourceUsage().maxRSS * 1_024,
-  })
+  // TypeScript analysis never reads declaration compilations. Isolated TypeScript workers start
+  // beside the declaration workers; in-process analysis still waits for them, as before.
   const typeScriptStarted = performance.now()
   let signalScheduled!: () => void
   const scheduled = new Promise<void>((resolve) => {
@@ -188,7 +179,24 @@ async function prepareSpecificationCompilation(
       )
     },
     signalScheduled,
+    declarationsCompiled,
   )
+  // The caller observes TypeScript failures; this keeps one during declarations from going unhandled.
+  completed.catch(() => undefined)
+  await declarationsCompiled
+  const isolation = apiCompilerIsolationWork()
+  report(onPhase, {
+    phase: 'declarations',
+    durationMs: performance.now() - started,
+    items: declarations.length,
+    programs: isolation.programs,
+    sessions: isolation.sessions,
+    retries: isolation.retries,
+    fallbacks: isolation.plannerFallbacks,
+    workerPeakResidentBytes: isolation.workerPeakResidentBytes,
+    workerResidentUpperBoundBytes: isolation.workerResidentUpperBoundBytes,
+    parentPeakResidentBytes: process.resourceUsage().maxRSS * 1_024,
+  })
   return {
     started: typeScriptStarted,
     scheduled,
