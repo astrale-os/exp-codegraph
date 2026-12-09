@@ -98,6 +98,8 @@ export function compileSpecificationSnapshots(
       maximum,
       (directory) => compileSpecificationSnapshot(root, directory),
     )
+    // A TypeScript failure is reported first; this keeps the snapshots it fails from going unhandled.
+    snapshotsPending.catch(() => undefined)
     await typeScript.completed
     const typeScriptTailAfterSnapshotSchedulingMs = performance.now() - snapshotsStarted
     report(options.onPhase, {
