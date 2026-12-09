@@ -176,32 +176,32 @@ describe('built TypeScript isolation lane workers', () => {
 })
 
 describe('TypeScript isolation worker concurrency', () => {
-  it('is bounded by groups, processors, a quarter of memory and a fixed ceiling', async () => {
+  it('runs one worker unless ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS requests more', async () => {
+    const { moduleTypeScriptWorkerConcurrency, moduleTypeScriptWorkerRequest } =
+      await import('../dist/specification/module/typescript-process.optimization.js')
+    const gibibyte = 1_024 ** 3
+    expect(moduleTypeScriptWorkerRequest(undefined)).toBe(1)
+    expect(moduleTypeScriptWorkerRequest(' ')).toBe(1)
+    expect(moduleTypeScriptWorkerRequest('2')).toBe(2)
+    expect(moduleTypeScriptWorkerRequest('16')).toBe(16)
+    for (const value of ['0', '-1', '1.5', 'two'])
+      expect(() => moduleTypeScriptWorkerRequest(value)).toThrow(
+        'ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS must be a positive integer',
+      )
+    const unset = moduleTypeScriptWorkerRequest(undefined)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte, unset)).toBe(1)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte, 2)).toBe(2)
+  })
+
+  it('caps a request by groups, processors, a quarter of memory and four workers', async () => {
     const { moduleTypeScriptWorkerConcurrency } =
       await import('../dist/specification/module/typescript-process.optimization.js')
     const gibibyte = 1_024 ** 3
-    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte)).toBe(4)
-    expect(moduleTypeScriptWorkerConcurrency(3, 16, 64 * gibibyte)).toBe(3)
-    expect(moduleTypeScriptWorkerConcurrency(11, 2, 64 * gibibyte)).toBe(2)
-    expect(moduleTypeScriptWorkerConcurrency(11, 16, 6 * gibibyte)).toBe(2)
-    expect(moduleTypeScriptWorkerConcurrency(11, 16, 1 * gibibyte)).toBe(1)
-    expect(moduleTypeScriptWorkerConcurrency(0, 16, 64 * gibibyte)).toBe(1)
-  })
-
-  it('lets ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS lower the count but never raise it', async () => {
-    const { moduleTypeScriptWorkerConcurrency, moduleTypeScriptWorkerLimit } =
-      await import('../dist/specification/module/typescript-process.optimization.js')
-    const gibibyte = 1_024 ** 3
-    expect(moduleTypeScriptWorkerLimit(undefined)).toBe(4)
-    expect(moduleTypeScriptWorkerLimit(' ')).toBe(4)
-    expect(moduleTypeScriptWorkerLimit('1')).toBe(1)
-    expect(moduleTypeScriptWorkerLimit('16')).toBe(4)
-    for (const value of ['0', '-1', '1.5', 'two'])
-      expect(() => moduleTypeScriptWorkerLimit(value)).toThrow(
-        'ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS must be a positive integer',
-      )
-    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte, 1)).toBe(1)
-    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte, 2)).toBe(2)
-    expect(moduleTypeScriptWorkerConcurrency(11, 2, 64 * gibibyte, 4)).toBe(2)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte, 16)).toBe(4)
+    expect(moduleTypeScriptWorkerConcurrency(3, 16, 64 * gibibyte, 16)).toBe(3)
+    expect(moduleTypeScriptWorkerConcurrency(11, 2, 64 * gibibyte, 16)).toBe(2)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 6 * gibibyte, 16)).toBe(2)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 1 * gibibyte, 16)).toBe(1)
+    expect(moduleTypeScriptWorkerConcurrency(0, 16, 64 * gibibyte, 16)).toBe(1)
   })
 })

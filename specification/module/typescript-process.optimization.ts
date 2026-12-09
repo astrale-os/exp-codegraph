@@ -17,6 +17,8 @@ const MAXIMUM_STDERR_BYTES = 1 * 1_024 * 1_024
 const TIMEOUT_MS = 60_000
 // Resident memory exceeds old space by the young generation, code space and compiler buffers.
 const WORKER_RESIDENT_ALLOWANCE_BYTES = 768 * 1_024 * 1_024
+// One lane already shares parsed sources across every group; more lanes add a whole worker each.
+const DEFAULT_CONCURRENT_WORKERS = 1
 const MAXIMUM_CONCURRENT_WORKERS = 4
 
 export interface ModuleTypeScriptIsolationResult {
@@ -97,28 +99,28 @@ export async function analyzeModuleTypeScriptGroupsIsolated(
 }
 
 /**
- * Bound parallel compiler workers by groups, processors, a quarter of physical memory and the
- * `ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS` limit. The limit can only lower the count.
+ * Run one compiler worker unless `ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS` requests more. A request is
+ * capped by groups, processors, a quarter of physical memory and four workers.
  */
 export function moduleTypeScriptWorkerConcurrency(
   groups: number,
   processors = availableParallelism(),
   memoryBytes = totalmem(),
-  limit = moduleTypeScriptWorkerLimit(process.env.ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS),
+  requested = moduleTypeScriptWorkerRequest(process.env.ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS),
 ): number {
   const resident = Math.floor(memoryBytes / 4 / WORKER_RESIDENT_ALLOWANCE_BYTES)
-  return Math.max(1, Math.min(groups, processors, resident, limit))
+  return Math.max(1, Math.min(requested, groups, processors, resident, MAXIMUM_CONCURRENT_WORKERS))
 }
 
-/** Read the configured worker limit; unset or empty keeps the default of four. */
-export function moduleTypeScriptWorkerLimit(value: string | undefined): number {
-  if (value === undefined || value.trim() === '') return MAXIMUM_CONCURRENT_WORKERS
-  const limit = Number(value)
-  if (!Number.isInteger(limit) || limit < 1)
+/** Read the requested worker count; unset or empty keeps the default of one. */
+export function moduleTypeScriptWorkerRequest(value: string | undefined): number {
+  if (value === undefined || value.trim() === '') return DEFAULT_CONCURRENT_WORKERS
+  const requested = Number(value)
+  if (!Number.isInteger(requested) || requested < 1)
     throw new Error(
       `ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS must be a positive integer; received ${JSON.stringify(value)}.`,
     )
-  return Math.min(limit, MAXIMUM_CONCURRENT_WORKERS)
+  return requested
 }
 
 interface LaneWorker {
