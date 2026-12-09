@@ -96,14 +96,29 @@ export async function analyzeModuleTypeScriptGroupsIsolated(
   }
 }
 
-/** Bound parallel compiler workers by groups, processors and a quarter of physical memory. */
+/**
+ * Bound parallel compiler workers by groups, processors, a quarter of physical memory and the
+ * `ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS` limit. The limit can only lower the count.
+ */
 export function moduleTypeScriptWorkerConcurrency(
   groups: number,
   processors = availableParallelism(),
   memoryBytes = totalmem(),
+  limit = moduleTypeScriptWorkerLimit(process.env.ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS),
 ): number {
   const resident = Math.floor(memoryBytes / 4 / WORKER_RESIDENT_ALLOWANCE_BYTES)
-  return Math.max(1, Math.min(groups, processors, resident, MAXIMUM_CONCURRENT_WORKERS))
+  return Math.max(1, Math.min(groups, processors, resident, limit))
+}
+
+/** Read the configured worker limit; unset or empty keeps the default of four. */
+export function moduleTypeScriptWorkerLimit(value: string | undefined): number {
+  if (value === undefined || value.trim() === '') return MAXIMUM_CONCURRENT_WORKERS
+  const limit = Number(value)
+  if (!Number.isInteger(limit) || limit < 1)
+    throw new Error(
+      `ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS must be a positive integer; received ${JSON.stringify(value)}.`,
+    )
+  return Math.min(limit, MAXIMUM_CONCURRENT_WORKERS)
 }
 
 interface LaneWorker {

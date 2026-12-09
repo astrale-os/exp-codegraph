@@ -187,4 +187,21 @@ describe('TypeScript isolation worker concurrency', () => {
     expect(moduleTypeScriptWorkerConcurrency(11, 16, 1 * gibibyte)).toBe(1)
     expect(moduleTypeScriptWorkerConcurrency(0, 16, 64 * gibibyte)).toBe(1)
   })
+
+  it('lets ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS lower the count but never raise it', async () => {
+    const { moduleTypeScriptWorkerConcurrency, moduleTypeScriptWorkerLimit } =
+      await import('../dist/specification/module/typescript-process.optimization.js')
+    const gibibyte = 1_024 ** 3
+    expect(moduleTypeScriptWorkerLimit(undefined)).toBe(4)
+    expect(moduleTypeScriptWorkerLimit(' ')).toBe(4)
+    expect(moduleTypeScriptWorkerLimit('1')).toBe(1)
+    expect(moduleTypeScriptWorkerLimit('16')).toBe(4)
+    for (const value of ['0', '-1', '1.5', 'two'])
+      expect(() => moduleTypeScriptWorkerLimit(value)).toThrow(
+        'ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS must be a positive integer',
+      )
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte, 1)).toBe(1)
+    expect(moduleTypeScriptWorkerConcurrency(11, 16, 64 * gibibyte, 2)).toBe(2)
+    expect(moduleTypeScriptWorkerConcurrency(11, 2, 64 * gibibyte, 4)).toBe(2)
+  })
 })

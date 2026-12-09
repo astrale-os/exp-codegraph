@@ -671,7 +671,10 @@ sources and global or external module augmentations retain independent Programs 
 change their compiler environment. Programs in one analysis wave share parsed and bound sources
 whose compiler settings and text are identical, and release them when the wave ends. Isolated
 specification TypeScript workers each serve one lane of groups and share sources across it; a group
-that fails in a reused worker is retried in a fresh one. The analysis cache retains one catalog wave
+that fails in a reused worker is retried in a fresh one. At most four lanes run at once, and fewer
+when the processor count, or a quarter of physical memory at 768 MiB per worker, allows fewer.
+`ASTRALE_TYPESPEC_TYPESCRIPT_WORKERS` can lower that limit; it never raises it, and a value that is
+not a positive integer fails the check. The analysis cache retains one catalog wave
 without retaining Programs; declaration workers remain capped at four 256 MiB heaps. Kernel check entrypoints also
 bound the parent Node heap at 1280 MiB so faster batching does not become unbounded memory growth.
 The interactive `pnpm spec` launcher uses a 2048 MiB ceiling because the viewer retains the current
