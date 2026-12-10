@@ -1,3 +1,5 @@
+<img src="icon.png" width="64" height="64" alt="">
+
 # Codegraph
 
 **Inspect TypeScript projects. Verify module contracts.**
