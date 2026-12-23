@@ -192,8 +192,3 @@ export interface HistoryResource {
   readonly document?: MarkdownDocument
 }
 
-export type SpecificationResource =
-  | TextResource
-  | MarkdownResource
-  | ModuleIconResource
-  | HistoryResource

@@ -47,10 +47,6 @@ export function sourceIdentity(catalogRoot: string, file: string): string {
   return coordinate.kind === 'catalog' ? coordinate.file : coordinate.external
 }
 
-export function locationSource(location: SourceLocation): string {
-  return location.file ?? location.external
-}
-
 export function locationOf(
   catalogRoot: string,
   node: ts.Node | ts.SourceFile | undefined,

@@ -7,7 +7,3 @@ export function isPackageName(value: string): boolean {
   return PACKAGE_NAME.test(value)
 }
 
-export function packageNameFromSpecifier(specifier: string): string {
-  const parts = specifier.split('/')
-  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!
-}

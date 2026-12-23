@@ -230,17 +230,6 @@ export function computeSpecificationImpact(
   return createSpecificationImpactIndex(specifications).impact(path, options)
 }
 
-/** Resolve one path against an existing index. */
-export function findSpecificationImpact(
-  index: SpecificationImpactIndex | readonly SpecificationSnapshot[],
-  path: string,
-  options?: SpecificationChangeOptions,
-): SpecificationImpact {
-  return 'impact' in index
-    ? index.impact(path, options)
-    : computeSpecificationImpact(index, path, options)
-}
-
 /**
  * Validate an already-root-relative POSIX repository path.
  *

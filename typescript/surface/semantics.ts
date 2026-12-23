@@ -7,6 +7,3 @@ export type DeclarationSurfaceSemantics = 'specification-v2'
 export const DEFAULT_DECLARATION_SURFACE_SEMANTICS: DeclarationSurfaceSemantics =
   'specification-v2'
 
-export function declarationSurfaceVersion(_semantics: DeclarationSurfaceSemantics): 2 {
-  return 2
-}
