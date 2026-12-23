@@ -8,7 +8,6 @@ export default defineLayout({
     'http/qualification.ts',
     'http/reveal.ts',
     'editing.ts',
-    'index.ts',
     'qualification-model.ts',
     'qualification.ts',
     'reveal.ts',

@@ -11,9 +11,6 @@ const isolatedApiCompiler = createCachedApiCompiler(
   },
 )
 
-/** Process-local declaration compiler and restorable cache lifecycle. */
-export const defaultApiCompiler = isolatedApiCompiler
-
 /**
  * Normative declaration port over the isolated project/cache lifecycle.
  * V2 semantics are explicit so no caller can silently fall back to the retired V1 oracle.
