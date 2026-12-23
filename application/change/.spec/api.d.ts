@@ -39,11 +39,6 @@ export function computeSpecificationImpact(
   path: string,
   options?: SpecificationChangeOptions,
 ): SpecificationImpact
-export function findSpecificationImpact(
-  index: SpecificationImpactIndex | readonly SpecificationSnapshot[],
-  path: string,
-  options?: SpecificationChangeOptions,
-): SpecificationImpact
 /** Attached test files and code anchors: qualification inputs of the citing owner at any depth. */
 export function specificationEvidenceInputs(
   specification: Pick<SpecificationSnapshot, 'root' | 'laws' | 'states'>,

@@ -32,7 +32,6 @@ export type {
   PortInterface,
   PortResource,
   SchemaResource,
-  SpecificationResource,
   StateResource,
   StateSpecification,
   SvgIconElement,
