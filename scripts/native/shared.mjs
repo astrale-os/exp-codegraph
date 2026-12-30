@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
-import { basename, dirname, isAbsolute, relative, sep } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 
 export const NATIVE_RELEASE_FORMAT = 'astrale.codegraph.native-release'
 export const NATIVE_ARTIFACT_FORMAT = 'astrale.codegraph.native-artifact'
@@ -166,11 +166,6 @@ export function stableJson(value) {
 export function within(root, target) {
   const path = relative(root, target)
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`))
-}
-
-export function packageRoot(metaDirectory) {
-  const candidate = dirname(dirname(metaDirectory))
-  return basename(candidate) === 'dist' ? dirname(candidate) : candidate
 }
 
 function sortJson(value) {
