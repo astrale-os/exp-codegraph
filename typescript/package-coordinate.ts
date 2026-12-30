@@ -46,24 +46,6 @@ export function canonicalTypeProviderCoordinate(coordinate: string): string {
   return `package:${packageName}${parts.length ? `/${parts.join('/')}` : ''}`
 }
 
-/** Nearest package boundary containing a selected catalog, if one exists. */
-export function nearestPackageRoot(directory: string): string | undefined {
-  let current = resolve(directory)
-  while (true) {
-    const packageFile = join(current, 'package.json')
-    try {
-      const document: unknown = JSON.parse(readFileSync(packageFile, 'utf8'))
-      if (isPackageDocument(document)) return current
-      return
-    } catch (error) {
-      if (!isMissing(error)) return
-    }
-    const parent = dirname(current)
-    if (parent === current) return
-    current = parent
-  }
-}
-
 function isPackageDocument(value: unknown): value is { readonly name: string } {
   return Boolean(
     value &&
